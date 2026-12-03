@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="server/afterlife_tiktok/static/logo.png" width="128" alt="Afterlife TikTok logo">
+</p>
+
 # Afterlife TikTok
 
 Plays TikTok in a floating, always-on-top Document Picture-in-Picture window while you're **dead** in
