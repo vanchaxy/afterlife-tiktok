@@ -20,7 +20,10 @@
     userClosedPip: false,
     maxVideoSeconds: 30,
     photoMaxSeconds: 15,
+    lang: (window.__afterlifeI18n && window.__afterlifeI18n.detect("auto")) || "en",
   });
+  const t = (key, ...args) =>
+    window.__afterlifeI18n ? window.__afterlifeI18n.t(state.lang, key, ...args) : key;
 
   const centeredBy = (els, vh) => {
     let best = null;
@@ -122,6 +125,7 @@
   window.__tiktokConfigure = (cfg) => {
     if (cfg && Number(cfg.maxVideoSeconds) > 0) state.maxVideoSeconds = Number(cfg.maxVideoSeconds);
     if (cfg && Number(cfg.photoMaxSeconds) > 0) state.photoMaxSeconds = Number(cfg.photoMaxSeconds);
+    if (cfg && (cfg.lang === "en" || cfg.lang === "uk")) state.lang = cfg.lang;
     return true;
   };
 
@@ -259,13 +263,13 @@
 
     const timerBadge = el("div", { ...pill, background: dark, display: "none", fontVariantNumeric: "tabular-nums" }, left);
     const keepBtn = el("button", { ...pill, background: red, border: "1px solid rgba(255,255,255,0.22)", cursor: "pointer", display: "none" }, left);
-    keepBtn.textContent = "Keep";
+    keepBtn.textContent = t("keep");
     keepBtn.addEventListener("click", () => {
       state.keep = !state.keep;
     });
 
     const pauseBtn = el("button", { ...pill, background: dark, cursor: "pointer" }, right);
-    pauseBtn.textContent = "⏸ Pause";
+    pauseBtn.textContent = t("pause");
     pauseBtn.addEventListener("click", () => {
       const media = window.__tiktokFindActiveMedia();
       state.manualPaused = !state.manualPaused;
@@ -276,7 +280,7 @@
     });
 
     const nextBtn = el("button", { ...pill, background: dark, cursor: "pointer" }, right);
-    nextBtn.textContent = "Next ⏭";
+    nextBtn.textContent = t("next");
     nextBtn.addEventListener("click", () => {
       state.skipRequested = true;
     });
@@ -340,10 +344,11 @@
         ctx.fillStyle = "#a1a1aa";
         ctx.font = `600 ${14 * dpr}px system-ui, sans-serif`;
         ctx.textAlign = "center";
-        ctx.fillText("Loading TikTok...", cw / 2, ch / 2);
+        ctx.fillText(t("loading"), cw / 2, ch / 2);
       }
 
-      pauseBtn.textContent = state.manualPaused ? "▶ Play" : "⏸ Pause";
+      pauseBtn.textContent = state.manualPaused ? t("play") : t("pause");
+      nextBtn.textContent = t("next");
       pauseBtn.style.background = state.manualPaused ? blue : dark;
 
       const isPhoto = state.type === "photo";
@@ -356,14 +361,14 @@
       if (!needsTimer) {
         setProgress(playedPct, "#fe2c55");
       } else if (state.keep) {
-        timerBadge.textContent = isPhoto ? "Photo • Kept" : `Full (${Math.ceil(state.duration)}s)`;
-        keepBtn.textContent = "Kept ✓";
+        timerBadge.textContent = isPhoto ? t("photoKept") : t("full", Math.ceil(state.duration));
+        keepBtn.textContent = t("kept");
         keepBtn.style.background = green;
         setProgress(isPhoto ? 100 : playedPct, "#10b981");
       } else {
         const rem = Math.max(0, Math.ceil(limit - state.watchedSeconds));
-        timerBadge.textContent = isPhoto ? `Photo • ${rem}s` : `Skip in ${rem}s`;
-        keepBtn.textContent = "Keep";
+        timerBadge.textContent = isPhoto ? t("photoLeft", rem) : t("skipIn", rem);
+        keepBtn.textContent = t("keep");
         keepBtn.style.background = red;
         setProgress(limit > 0 ? (state.watchedSeconds / limit) * 100 : 0, "#fe2c55");
       }

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
 <meta charset="utf-8">
 <title>Afterlife TikTok</title>
@@ -21,6 +21,7 @@
   #toggle { width: 100%; margin-top: 10px; padding: 9px; font-weight: 700; background: #fe2c55; }
   #toggle.stop { background: #3f3f46; }
   label.field { display: block; margin-bottom: 7px; color: #a1a1aa; font-size: 12px; }
+  select { margin-top: 3px; width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid #27272a; background: #18181d; color: #fff; font: inherit; }
   input[type=text], input[type=number] { width: 100%; margin-top: 3px; padding: 6px 8px; border-radius: 6px; border: 1px solid #27272a; background: #18181d; color: #fff; font: inherit; }
   .row { display: flex; gap: 6px; align-items: center; }
   .row input { flex: 1; }
@@ -40,49 +41,53 @@
   <h1>Afterlife <span>TikTok</span></h1>
 
   <dl class="status">
-    <dt>Server</dt><dd><span id="dot" class="dot"></span><span id="conn">Disconnected</span></dd>
-    <dt>Game</dt><dd id="game">Idle</dd>
-    <dt>State</dt><dd id="state">Paused</dd>
+    <dt data-i18n="server">Server</dt><dd><span id="dot" class="dot"></span><span id="conn">Disconnected</span></dd>
+    <dt data-i18n="game">Game</dt><dd id="game">Idle</dd>
+    <dt data-i18n="state">State</dt><dd id="state">Paused</dd>
   </dl>
   <div id="error" class="error"></div>
   <button id="toggle">Start</button>
 
-  <h2>Game setup</h2>
+  <h2 data-i18n="gameSetup">Game setup</h2>
   <div class="game">
     <div class="row"><b>Counter-Strike 2</b>
-      <span><button data-dl="cs2">Download .cfg</button> <button data-copy="cs2">Copy path</button></span></div>
+      <span><button data-dl="cs2" data-i18n="download">Download .cfg</button> <button data-copy="cs2" data-i18n="copyPath">Copy path</button></span></div>
     <div class="path" id="path-cs2"></div>
   </div>
   <div class="game">
     <div class="row"><b>Dota 2</b>
-      <span><button data-dl="dota2">Download .cfg</button> <button data-copy="dota2">Copy path</button></span></div>
+      <span><button data-dl="dota2" data-i18n="download">Download .cfg</button> <button data-copy="dota2" data-i18n="copyPath">Copy path</button></span></div>
     <div class="path" id="path-dota2"></div>
   </div>
   <ul class="tips">
-    <li>Move the downloaded file from <b>Downloads</b> into the folder above.</li>
-    <li>Dota 2 needs <code>-gamestateintegration</code> in Steam launch options (CS2 doesn't).</li>
-    <li>Use <b>Borderless Window / Fullscreen Windowed</b> so the PiP stays on top.</li>
+    <li data-i18n-html="tipMove"></li>
+    <li data-i18n-html="tipDota"></li>
+    <li data-i18n-html="tipWindow"></li>
   </ul>
 
   <details>
-    <summary>Settings</summary>
-    <label class="field">Server URL <input type="text" id="serverUrl" spellcheck="false"></label>
-    <label class="field">Token
-      <span class="row"><input type="text" id="token" spellcheck="false"><button id="regen" title="New token">↻</button></span>
+    <summary data-i18n="settings">Settings</summary>
+    <label class="field"><span data-i18n="language">Language</span>
+      <select id="lang"><option value="auto" data-i18n="auto">Auto</option><option value="uk">Українська</option><option value="en">English</option></select>
+    </label>
+    <label class="field"><span data-i18n="serverUrl">Server URL</span> <input type="text" id="serverUrl" spellcheck="false"></label>
+    <label class="field"><span data-i18n="token">Token</span>
+      <span class="row"><input type="text" id="token" spellcheck="false"><button id="regen" data-i18n-title="newToken" title="New token">↻</button></span>
     </label>
     <div class="nums">
-      <label class="field">Skip long videos after (s) <input type="number" id="maxVideoSeconds" min="5" max="600"></label>
-      <label class="field">Skip photos after (s) <input type="number" id="photoMaxSeconds" min="3" max="600"></label>
+      <label class="field"><span data-i18n="skipVideos">Skip long videos after (s)</span> <input type="number" id="maxVideoSeconds" min="5" max="600"></label>
+      <label class="field"><span data-i18n="skipPhotos">Skip photos after (s)</span> <input type="number" id="photoMaxSeconds" min="3" max="600"></label>
     </div>
-    <label class="check"><input type="checkbox" id="minimizeMainWindow"> Minimize Chrome while PiP is open</label>
-    <label class="check"><input type="checkbox" id="scrollOnDeath"> Jump to a fresh video on death</label>
-    <label class="check"><input type="checkbox" id="scrollWhenGameClosed"> Play when no game is running</label>
-    <label class="check"><input type="checkbox" id="scrollInMainMenu"> Play in menus / post-game</label>
-    <label class="check"><input type="checkbox" id="dotaScrollDuringDraft"> Play during Dota draft</label>
-    <button id="save">Save</button><span id="saved" class="saved"></span>
-    <div class="path">Changing the server URL or token means re-downloading the .cfg files.</div>
+    <label class="check"><input type="checkbox" id="minimizeMainWindow"> <span data-i18n="minimize">Minimize Chrome while PiP is open</span></label>
+    <label class="check"><input type="checkbox" id="scrollOnDeath"> <span data-i18n="scrollOnDeath">Jump to a fresh video on death</span></label>
+    <label class="check"><input type="checkbox" id="scrollWhenGameClosed"> <span data-i18n="playNoGame">Play when no game is running</span></label>
+    <label class="check"><input type="checkbox" id="scrollInMainMenu"> <span data-i18n="playMenus">Play in menus / post-game</span></label>
+    <label class="check"><input type="checkbox" id="dotaScrollDuringDraft"> <span data-i18n="playDraft">Play during Dota draft</span></label>
+    <button id="save" data-i18n="save">Save</button><span id="saved" class="saved"></span>
+    <div class="path" data-i18n="cfgNote">Changing the server URL or token means re-downloading the .cfg files.</div>
   </details>
 
+  <script src="i18n.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

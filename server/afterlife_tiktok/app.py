@@ -170,8 +170,33 @@ async def handle_ws(request: web.Request) -> web.StreamResponse:
     return ws
 
 
-async def handle_index(_: web.Request) -> web.Response:
-    return web.FileResponse(STATIC_DIR / "index.html")
+def page_lang(request: web.Request) -> str:
+    """Ukrainian for ?lang=uk, or when the browser prefers Ukrainian/Russian over English."""
+    forced = request.query.get("lang", "").lower()
+    if forced in ("uk", "en"):
+        return forced
+    prefs = []
+    for i, part in enumerate(request.headers.get("Accept-Language", "").split(",")):
+        tag, _, params = part.strip().partition(";")
+        try:
+            q = float(params.strip()[2:]) if params.strip().startswith("q=") else 1.0
+        except ValueError:
+            q = 0.0
+        if tag and q > 0:
+            prefs.append((-q, i, tag.strip().lower()))
+    for _, _, tag in sorted(prefs):
+        primary = tag.split("-")[0]
+        if primary in ("uk", "ua", "ru"):
+            return "uk"
+        if primary == "en":
+            return "en"
+    return "en"
+
+
+async def handle_index(request: web.Request) -> web.Response:
+    lang = page_lang(request)
+    page = "index.uk.html" if lang == "uk" else "index.html"
+    return web.FileResponse(STATIC_DIR / page, headers={"Vary": "Accept-Language", "Content-Language": lang})
 
 
 async def handle_extension(_: web.Request) -> web.StreamResponse:

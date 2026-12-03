@@ -134,3 +134,23 @@ async def test_bad_json_is_ok(client):
 async def test_pages(client):
     assert (await client.get("/healthz")).status == 200
     assert (await client.get("/")).status == 200
+
+
+@pytest.mark.parametrize(
+    ("headers", "query", "lang"),
+    [
+        ({}, "", "en"),
+        ({"Accept-Language": "uk-UA,uk;q=0.9,en;q=0.8"}, "", "uk"),
+        ({"Accept-Language": "ru-RU,ru;q=0.9"}, "", "uk"),
+        ({"Accept-Language": "en-US,en;q=0.9,uk;q=0.8"}, "", "en"),
+        ({"Accept-Language": "de-DE,ru;q=0.7,en;q=0.5"}, "", "uk"),
+        ({"Accept-Language": "en;q=0.5,uk;q=0.9"}, "", "uk"),
+        ({"Accept-Language": "uk"}, "?lang=en", "en"),
+        ({}, "?lang=uk", "uk"),
+    ],
+)
+async def test_landing_language(client, headers, query, lang):
+    resp = await client.get("/" + query, headers=headers)
+    assert resp.status == 200
+    assert resp.headers["Content-Language"] == lang
+    assert f'<html lang="{lang}">' in await resp.text()

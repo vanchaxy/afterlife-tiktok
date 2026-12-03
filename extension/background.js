@@ -1,6 +1,9 @@
 // Service worker: WebSocket client for the server, chrome.debugger driver for the
 // TikTok tab, window minimize/restore, and .cfg downloads.
 
+importScripts("i18n.js");
+const I18N = globalThis.__afterlifeI18n;
+
 const DEFAULTS = {
   serverUrl: "https://tiktok.vnchx.com",
   token: "",
@@ -16,6 +19,8 @@ const DEFAULTS = {
   scrollWhenGameClosed: true,
   scrollInMainMenu: true,
   dotaScrollDuringDraft: false,
+  // UI language: "auto" (Ukrainian for uk/ru browsers), "en" or "uk"
+  lang: "auto",
 };
 
 const TIKTOK_URLS = ["https://www.tiktok.com/*", "https://tiktok.com/*"];
@@ -92,6 +97,10 @@ async function publishStatus() {
   });
   chrome.action.setBadgeText({ text: s.enabled ? (rt.connected ? (rt.shouldPlay ? "▶" : "on") : "…") : "" });
   chrome.action.setBadgeBackgroundColor({ color: rt.connected ? "#10b981" : "#71717a" });
+}
+
+async function tr(key, ...args) {
+  return I18N.t(I18N.detect((await getSettings()).lang), key, ...args);
 }
 
 function setError(msg) {
@@ -181,7 +190,7 @@ async function ensureContentScript() {
       await waitForTabLoad(rt.tabId);
     }
   }
-  throw new Error("TikTok page did not load the extension script");
+  throw new Error(await tr("errNoScript"));
 }
 
 // ---------------------------------------------------------------- window helpers
@@ -225,7 +234,7 @@ async function tryOpenPip() {
     });
     if (v === "ok" || v === "already-open") return "ok";
     if (v === "not-ready") return "not-ready";
-    if (v === "unsupported") setError("This Chrome has no Document Picture-in-Picture (needs Chrome 116+).");
+    if (v === "unsupported") setError(await tr("errUnsupported"));
     else console.warn("[afterlife] PiP open:", v);
   } catch (e) {
     console.warn("[afterlife] PiP open", e);
@@ -369,7 +378,11 @@ async function tick() {
   const s = await getSettings();
   if (rt.needPip && now - rt.lastPipAttempt > 1000) await openDocPip();
 
-  const cfg = JSON.stringify({ maxVideoSeconds: s.maxVideoSeconds, photoMaxSeconds: s.photoMaxSeconds });
+  const cfg = JSON.stringify({
+    maxVideoSeconds: s.maxVideoSeconds,
+    photoMaxSeconds: s.photoMaxSeconds,
+    lang: I18N.detect(s.lang),
+  });
   let info;
   try {
     info = await evaluate(
@@ -415,7 +428,7 @@ async function connectWs() {
   try {
     ws = new WebSocket(url);
   } catch (e) {
-    setError(`Bad server URL: ${e.message}`);
+    setError(await tr("errBadUrl", e.message));
     return;
   }
   rt.ws = ws;
@@ -589,7 +602,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   if (source.tabId == null || source.tabId !== rt.tabId) return;
   rt.tabId = null;
   // "canceled_by_user" (infobar Cancel) or "target_closed" (tab gone): turn off.
-  stop().then(() => setError(reason === "canceled_by_user" ? "Stopped: debugging was cancelled." : ""));
+  stop().then(async () => setError(reason === "canceled_by_user" ? await tr("errCancelled") : ""));
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
