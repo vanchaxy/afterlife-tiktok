@@ -19,7 +19,7 @@ Hosted at **https://tiktok.vnchx.com** (landing page + `/extension.zip`).
    - Dota 2: `…\dota 2 beta\game\dota\cfg\gamestate_integration\`, and add `-gamestateintegration` to the launch options.
 4. Run the game in **Borderless / Fullscreen Windowed**.
 5. Log in to TikTok, click **Start**. Chrome shows a "started debugging this browser" bar; that's expected.
-   Clicking *Cancel* on it stops the extension.
+   **Close it with the ✕, not *Cancel***: Cancel detaches the debugger and stops the extension.
 
 PiP controls: **Keep** (don't auto-skip a long video / photo carousel), **⏸ Pause**, **Next ⏭**.
 Videos ≤ 30 s skip when they loop, longer ones after 30 s; photo carousels after 15 s.
