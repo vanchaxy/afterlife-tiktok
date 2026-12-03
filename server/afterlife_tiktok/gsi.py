@@ -90,7 +90,11 @@ def evaluate_dota_gsi(payload: dict, prefs: Prefs) -> Verdict:
     if hero.get("alive") is True:
         return (False, "Alive in match", False)
 
-    return (True, f"Dead ({hero.get('respawn_seconds', 0)}s)", True)
+    respawn = hero.get("respawn_seconds")
+    # Dota reports 2^31-2 when there's no respawn timer.
+    if isinstance(respawn, (int, float)) and 0 < respawn < 3600:
+        return (True, f"Dead ({int(respawn)}s)", True)
+    return (True, "Dead", True)
 
 
 def evaluate(game: Game, payload: dict, prefs: Prefs) -> Verdict:

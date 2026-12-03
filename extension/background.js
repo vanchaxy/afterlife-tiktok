@@ -49,6 +49,7 @@ const rt = {
   tickBusy: false,
   lastPipAttempt: 0,
   starting: null,
+  note: "", // last time Chrome dropped the debugger session and we reattached
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -91,6 +92,7 @@ async function publishStatus() {
       reason: rt.reason,
       playing: rt.shouldPlay === true,
       error: rt.error,
+      note: rt.note,
     },
   });
   chrome.action.setBadgeText({ text: s.enabled ? (rt.connected ? (rt.shouldPlay ? "▶" : "on") : "…") : "" });
@@ -593,10 +595,42 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.debugger.onDetach.addListener((source, reason) => {
   if (source.tabId == null || source.tabId !== rt.tabId) return;
+  const tabId = rt.tabId;
   rt.tabId = null;
-  // "canceled_by_user" (infobar Cancel) or "target_closed" (tab gone): turn off.
-  stop().then(async () => setError(reason === "canceled_by_user" ? await tr("errCancelled") : ""));
+  stopPolling();
+  console.warn("[afterlife] debugger detached:", reason);
+  if (reason === "canceled_by_user") {
+    // The user clicked Cancel on Chrome's debugging bar: respect it.
+    stop().then(async () => setError(await tr("errCancelled")));
+    return;
+  }
+  // Chrome sometimes drops the session by itself ("target_closed") while the tab is
+  // still alive. Reattach instead of switching off, or the PiP would stay up on respawn.
+  rt.note = `${new Date().toLocaleTimeString()} ${reason}`;
+  reattach(tabId);
 });
+
+async function reattach(tabId, attempt = 1) {
+  try {
+    await chrome.tabs.get(tabId);
+  } catch (_) {
+    return stop(); // the tab really is gone
+  }
+  if (!(await getSettings()).enabled) return;
+  try {
+    closeWs(); // reconnecting gets a fresh snapshot, which re-applies play/pause
+    await resume();
+    console.info("[afterlife] reattached to tab", tabId, "attempt", attempt);
+  } catch (e) {
+    console.warn("[afterlife] reattach failed", e);
+    if (attempt < 5) setTimeout(() => reattach(tabId, attempt + 1), 1000 * attempt);
+    else {
+      await stop();
+      setError(e.message || String(e));
+    }
+  }
+  publishStatus();
+}
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (tabId === rt.tabId) {

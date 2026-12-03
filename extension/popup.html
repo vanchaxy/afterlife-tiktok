@@ -16,6 +16,7 @@
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #71717a; margin-right: 5px; }
   .dot.on { background: #10b981; }
   .hint { margin-top: 8px; font-size: 12px; color: #fbbf24; background: #27210f; border-radius: 6px; padding: 6px 8px; }
+  .note { color: #71717a; margin-top: 4px; font-size: 11px; }
   .error { color: #f87171; margin-top: 6px; font-size: 12px; }
   button { font: inherit; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; background: #27272a; color: #fff; }
   button:hover { filter: brightness(1.15); }
@@ -47,6 +48,7 @@
     <dt data-i18n="state">State</dt><dd id="state">Paused</dd>
   </dl>
   <div id="error" class="error"></div>
+  <div id="note" class="note"></div>
   <button id="toggle">Start</button>
   <div class="hint" data-i18n-html="tipInfobar"></div>
 

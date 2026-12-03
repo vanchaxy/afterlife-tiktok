@@ -47,6 +47,7 @@
       errCancelled: "Stopped: “Cancel” was clicked on Chrome's debugging bar. Click Start again and close the bar with ✕ instead.",
       errBadUrl: "Bad server URL: {0}",
       errNoScript: "TikTok page did not load the extension script",
+      reattached: "Chrome dropped the connection to the TikTok tab ({0}); reconnected automatically.",
       // PiP HUD
       keep: "Keep",
       kept: "Kept ✓",
@@ -108,6 +109,7 @@
       errCancelled: "Зупинено: на панелі налагодження Chrome натиснули «Скасувати». Натисніть «Запустити» ще раз і закрийте панель хрестиком ✕.",
       errBadUrl: "Неправильна адреса сервера: {0}",
       errNoScript: "Сторінка TikTok не завантажила скрипт розширення",
+      reattached: "Chrome розірвав зʼєднання з вкладкою TikTok ({0}); підключено знову автоматично.",
       keep: "Залишити",
       kept: "Залишено ✓",
       pause: "⏸ Пауза",

@@ -50,6 +50,7 @@ def test_cs2(payload, expected):
     [
         (dota(), (False, "Alive in match", False)),
         (dota(alive=False, respawn=24), (True, "Dead (24s)", True)),
+        (dota(alive=False, respawn=2147483646), (True, "Dead", True)),
         (dota(state="DOTA_GAMERULES_STATE_HERO_SELECTION"), (False, "Draft / Hero selection", False)),
         (dota(state="DOTA_GAMERULES_STATE_POST_GAME"), (True, "Post-game", False)),
         (dota(state="DOTA_GAMERULES_STATE_INIT"), (True, "Menu / Loading", False)),
