@@ -38,7 +38,6 @@ function renderStatus(st = {}) {
   const reason = I18N.reason(lang, st.reason);
   $("state").textContent = st.enabled ? t(st.playing ? "playing" : "paused") + (reason ? ` · ${reason}` : "") : t("stopped");
   $("error").textContent = st.error || "";
-  $("note").textContent = st.note ? t("reattached", st.note) : "";
   $("toggle").textContent = t(st.enabled ? "stop" : "start");
   $("toggle").className = st.enabled ? "stop" : "";
   $("toggle").dataset.action = st.enabled ? "stop" : "start";

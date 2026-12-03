@@ -1,5 +1,6 @@
-// Service worker: WebSocket client for the server, chrome.debugger driver for the
-// TikTok tab, window minimize/restore, and .cfg downloads.
+// Service worker: WebSocket client for the server, drives the TikTok tab through
+// chrome.scripting (plus a momentary chrome.debugger session to open the PiP),
+// window minimize/restore, and .cfg downloads.
 
 importScripts("i18n.js");
 const I18N = globalThis.__afterlifeI18n;
@@ -25,7 +26,7 @@ const DEFAULTS = {
 
 const TIKTOK_URLS = ["https://www.tiktok.com/*", "https://tiktok.com/*"];
 const TIKTOK_HOME = "https://www.tiktok.com/foryou";
-const POLL_MS = 500;
+const POLL_MS = 1000;
 const KEEPALIVE_ALARM = "keepalive";
 const CFG_PATHS = {
   cs2: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Counter-Strike Global Offensive\\game\\csgo\\cfg\\",
@@ -49,7 +50,6 @@ const rt = {
   tickBusy: false,
   lastPipAttempt: 0,
   starting: null,
-  note: "", // last time Chrome dropped the debugger session and we reattached
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -92,7 +92,6 @@ async function publishStatus() {
       reason: rt.reason,
       playing: rt.shouldPlay === true,
       error: rt.error,
-      note: rt.note,
     },
   });
   chrome.action.setBadgeText({ text: s.enabled ? (rt.connected ? (rt.shouldPlay ? "▶" : "on") : "…") : "" });
@@ -108,12 +107,9 @@ function setError(msg) {
   publishStatus();
 }
 
-// ---------------------------------------------------------------- debugger / CDP
-async function cdp(method, params = {}) {
-  if (rt.tabId == null) throw new Error("not attached");
-  return chrome.debugger.sendCommand({ tabId: rt.tabId }, method, params);
-}
-
+// ---------------------------------------------------------------- page calls
+// Everyday calls into the TikTok page go through chrome.scripting (MAIN world), not
+// the debugger, so Chrome's "started debugging this browser" bar never stays up.
 function withTimeout(promise, ms, what) {
   let timer;
   return Promise.race([
@@ -124,39 +120,51 @@ function withTimeout(promise, ms, what) {
   ]).finally(() => clearTimeout(timer));
 }
 
-async function evaluate(expression, { userGesture = false, awaitPromise = false, timeoutMs = 5000 } = {}) {
+// Calls window[name](...args) in the page; resolves to its (awaited) return value,
+// or undefined when the hook isn't there (content script not loaded yet).
+async function page(name, args = [], timeoutMs = 5000) {
+  if (rt.tabId == null) throw new Error("no TikTok tab");
+  const [res] = await withTimeout(
+    chrome.scripting.executeScript({
+      target: { tabId: rt.tabId },
+      world: "MAIN",
+      args: [name, args],
+      func: (fn, fnArgs) => (typeof window[fn] === "function" ? window[fn](...fnArgs) : undefined),
+    }),
+    timeoutMs,
+    `page ${name}`,
+  );
+  return res ? res.result : undefined;
+}
+
+// The debugger is attached only for the moment something needs a real user gesture
+// (opening the PiP) or a trusted key press, then detached again. The bar shows up
+// for about half a second, on a Chrome window that is normally minimized.
+async function withDebugger(fn) {
+  const target = { tabId: rt.tabId };
+  try {
+    await chrome.debugger.attach(target, "1.3");
+  } catch (e) {
+    // Left over from a crashed service worker: take it over.
+    if (!/already attached/i.test(e.message || "")) throw e;
+    await chrome.debugger.detach(target).catch(() => {});
+    await chrome.debugger.attach(target, "1.3");
+  }
+  try {
+    return await fn((method, params = {}) => chrome.debugger.sendCommand(target, method, params));
+  } finally {
+    await chrome.debugger.detach(target).catch(() => {});
+  }
+}
+
+async function evaluateWithGesture(cdp, expression, timeoutMs = 8000) {
   const res = await withTimeout(
-    cdp("Runtime.evaluate", { expression, userGesture, awaitPromise, returnByValue: true }),
+    cdp("Runtime.evaluate", { expression, userGesture: true, awaitPromise: true, returnByValue: true }),
     timeoutMs,
     "Runtime.evaluate",
   );
   if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || "evaluate failed");
   return res.result ? res.result.value : undefined;
-}
-
-async function attach(tabId) {
-  rt.tabId = tabId;
-  try {
-    // Survives a service-worker restart: if this works we are still attached.
-    await evaluate("1");
-    return;
-  } catch (_) {}
-  try {
-    await chrome.debugger.attach({ tabId }, "1.3");
-  } catch (e) {
-    rt.tabId = null;
-    throw e;
-  }
-}
-
-async function detach() {
-  const tabId = rt.tabId;
-  rt.tabId = null;
-  if (tabId != null) {
-    try {
-      await chrome.debugger.detach({ tabId });
-    } catch (_) {}
-  }
 }
 
 function waitForTabLoad(tabId, timeoutMs = 20000) {
@@ -195,7 +203,7 @@ async function ensureContentScript() {
   for (let i = 0; i < 2; i++) {
     for (let j = 0; j < 10; j++) {
       try {
-        if ((await evaluate("typeof window.__tiktokDocPipOpen")) === "function") return;
+        if ((await page("__tiktokPipOpen")) !== undefined) return;
       } catch (_) {}
       await sleep(500);
     }
@@ -240,96 +248,75 @@ async function isMinimized() {
 }
 
 // ---------------------------------------------------------------- TikTok actions
-async function tryOpenPip() {
+async function openDocPip() {
+  rt.lastPipAttempt = Date.now();
+  if (await page("__tiktokPipOpen").catch(() => false)) {
+    rt.needPip = false;
+    return true;
+  }
+  // One debugger session: start the audio and open the PiP under the same gesture.
+  const expr =
+    "(window.__tiktokPlayActive && window.__tiktokPlayActive(), " +
+    "window.__tiktokDocPipOpen ? window.__tiktokDocPipOpen() : 'not-ready')";
+  let status = "failed";
   try {
-    const v = await evaluate("window.__tiktokDocPipOpen ? window.__tiktokDocPipOpen() : 'not-ready'", {
-      userGesture: true,
-      awaitPromise: true,
-      timeoutMs: 8000,
+    status = await withDebugger(async (cdp) => {
+      let v = await evaluateWithGesture(cdp, expr);
+      if (v !== "ok" && v !== "already-open" && v !== "not-ready" && v !== "unsupported" && (await isMinimized())) {
+        // Some Chrome builds refuse a PiP from a minimized window: restore briefly.
+        await setMinimized(false);
+        await sleep(150);
+        v = await evaluateWithGesture(cdp, expr);
+      }
+      return v;
     });
-    if (v === "ok" || v === "already-open") return "ok";
-    if (v === "not-ready") return "not-ready";
-    if (v === "unsupported") setError(await tr("errUnsupported"));
-    else console.warn("[afterlife] PiP open:", v);
   } catch (e) {
     console.warn("[afterlife] PiP open", e);
   }
-  return "failed";
-}
-
-async function openDocPip() {
-  rt.lastPipAttempt = Date.now();
-  let status = await tryOpenPip();
-  if (status === "failed" && (await isMinimized())) {
-    await setMinimized(false);
-    await sleep(150);
-    status = await tryOpenPip();
-  }
-  if (status !== "ok") return false;
-  rt.needPip = false;
+  if (status === "unsupported") setError(await tr("errUnsupported"));
+  else if (status !== "ok" && status !== "already-open") console.warn("[afterlife] PiP open:", status);
+  const ok = status === "ok" || status === "already-open";
+  if (ok) rt.needPip = false;
   if ((await getSettings()).minimizeMainWindow) await setMinimized(true);
-  return true;
+  return ok;
 }
 
 async function closeDocPip() {
-  try {
-    await evaluate("window.__tiktokDocPipClose && window.__tiktokDocPipClose()");
-  } catch (_) {}
+  await page("__tiktokDocPipClose").catch(() => {});
 }
 
 async function pauseAll() {
-  try {
-    await evaluate("window.__tiktokPauseAll && window.__tiktokPauseAll()");
-  } catch (_) {}
+  await page("__tiktokPauseAll").catch(() => {});
 }
 
 async function playActive() {
-  try {
-    await evaluate("window.__tiktokPlayActive ? window.__tiktokPlayActive() : null", {
-      userGesture: true,
-      awaitPromise: true,
-    });
-  } catch (_) {}
+  await page("__tiktokPlayActive").catch(() => {});
 }
 
-async function pressArrowDown() {
-  if (await evaluate("window.__tiktokIsTyping ? window.__tiktokIsTyping() : false")) return false;
-  const key = { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40 };
-  await cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
-  await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...key });
-  return true;
-}
-
-// Tries TikTok's next button, then a trusted ArrowDown, then the same again with the
-// window restored (a minimized window can stall TikTok's scroll animation). Each
-// attempt is verified by checking that the active post actually changed.
+// Only used when the in-page click on TikTok's next button didn't work (button missing
+// or disabled): retry the click, then fall back to a trusted ArrowDown via the debugger.
 async function scrollNext() {
-  const activeKey = () => evaluate("window.__tiktokActiveKey ? window.__tiktokActiveKey() : ''");
   try {
-    const before = await activeKey();
+    const before = await page("__tiktokActiveKey");
     const moved = async () => {
       for (let i = 0; i < 6; i++) {
         await sleep(150);
-        if ((await activeKey()) !== before) return true;
+        if ((await page("__tiktokActiveKey")) !== before) return true;
       }
       return false;
     };
-    const attempt = async () => {
-      if ((await evaluate("window.__tiktokClickNext ? window.__tiktokClickNext() : 'missing'", { userGesture: true })) === "clicked" && (await moved())) return "button";
-      if ((await pressArrowDown()) && (await moved())) return "key";
-      return "";
-    };
-
-    let how = await attempt();
-    if (!how && (await isMinimized())) {
-      await setMinimized(false);
-      await sleep(200);
-      how = (await attempt()) && "restored-window";
-      if ((await getSettings()).minimizeMainWindow) await setMinimized(true);
+    let how = "";
+    if ((await page("__tiktokClickNext")) === "clicked" && (await moved())) how = "button";
+    if (!how && !(await page("__tiktokIsTyping"))) {
+      const key = { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40 };
+      await withDebugger(async (cdp) => {
+        await cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
+        await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+      });
+      if (await moved()) how = "key";
     }
     console.info("[afterlife] scroll next:", how || "FAILED (post did not change)");
-
-    await evaluate("window.__tiktokResetPost && window.__tiktokResetPost()");
+    await page("__tiktokResetPost");
     if (rt.shouldPlay) await playActive();
   } catch (e) {
     console.warn("[afterlife] scroll", e);
@@ -348,11 +335,8 @@ async function applyState(msg) {
 
   if (play) {
     const s = await getSettings();
-    try {
-      await evaluate("window.__tiktokPipState && (window.__tiktokPipState.manualPaused = false)");
-    } catch (_) {}
+    await page("__tiktokConfigure", [{ manualPaused: false }]).catch(() => {});
     if (msg.is_death && s.scrollOnDeath) await scrollNext();
-    await playActive();
     rt.needPip = true;
     await openDocPip();
     startPolling();
@@ -382,22 +366,17 @@ function stopPolling() {
 }
 
 async function tick() {
-  const now = Date.now();
   if (!rt.shouldPlay || rt.tabId == null) return;
-
   const s = await getSettings();
-  if (rt.needPip && now - rt.lastPipAttempt > 1000) await openDocPip();
+  // Retry a PiP that failed to open, at most every 3s (each try flashes the bar).
+  if (rt.needPip && Date.now() - rt.lastPipAttempt > 3000) await openDocPip();
 
-  const cfg = JSON.stringify({
-    maxVideoSeconds: s.maxVideoSeconds,
-    photoMaxSeconds: s.photoMaxSeconds,
-    lang: I18N.detect(s.lang),
-  });
+  await page("__tiktokConfigure", [
+    { maxVideoSeconds: s.maxVideoSeconds, photoMaxSeconds: s.photoMaxSeconds, lang: I18N.detect(s.lang) },
+  ]).catch(() => {});
   let info;
   try {
-    info = await evaluate(
-      `(window.__tiktokConfigure && window.__tiktokConfigure(${cfg}), window.__tiktokTick ? window.__tiktokTick() : null)`,
-    );
+    info = await page("__tiktokTick");
   } catch (_) {
     return;
   }
@@ -499,7 +478,7 @@ async function start() {
   }
 }
 
-// Idempotent: (re)builds tab attachment + socket from storage. Runs on Start, on
+// Idempotent: (re)finds the TikTok tab + socket from storage. Runs on Start, on
 // service-worker wake-up and on every keepalive alarm.
 function resume() {
   if (!rt.starting) {
@@ -508,7 +487,7 @@ function resume() {
       if (!s.enabled) return;
       if (rt.tabId == null) {
         const tab = await findOrOpenTikTok(s);
-        await attach(tab.id);
+        rt.tabId = tab.id;
         await chrome.storage.local.set({ activeTabId: tab.id, windowId: tab.windowId });
         await ensureContentScript();
         rt.shouldPlay = null; // force the server snapshot to be applied
@@ -536,11 +515,8 @@ async function stop() {
     await closeDocPip();
     await pauseAll();
     await setMinimized(false);
-  } else {
-    const { activeTabId } = await getSettings();
-    if (activeTabId != null) await closePageWithoutDebugger(activeTabId);
   }
-  await detach();
+  rt.tabId = null;
   publishStatus();
 }
 
@@ -596,63 +572,11 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === KEEPALIVE_ALARM) resume().catch((e) => setError(e.message));
 });
 
+// The debugger is only attached for a moment now; if the user cancels that bar, the
+// action just fails and is retried (or falls back), nothing needs switching off.
 chrome.debugger.onDetach.addListener((source, reason) => {
-  if (source.tabId == null || source.tabId !== rt.tabId) return;
-  const tabId = rt.tabId;
-  rt.tabId = null;
-  stopPolling();
-  console.warn("[afterlife] debugger detached:", reason);
-  if (reason === "canceled_by_user") {
-    // Chrome's debugging bar was closed (its ✕ and Cancel both report this): respect
-    // it, but close the PiP / pause TikTok first so nothing stays over the game. That
-    // can't go through the debugger any more, so use chrome.scripting.
-    closePageWithoutDebugger(tabId)
-      .then(() => stop())
-      .then(async () => setError(await tr("errCancelled")));
-    return;
-  }
-  // Chrome sometimes drops the session by itself ("target_closed") while the tab is
-  // still alive. Reattach instead of switching off, or the PiP would stay up on respawn.
-  rt.note = `${new Date().toLocaleTimeString()} ${reason}`;
-  reattach(tabId);
+  if (source.tabId === rt.tabId) console.info("[afterlife] debugger detached:", reason);
 });
-
-async function closePageWithoutDebugger(tabId) {
-  try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      world: "MAIN",
-      func: () => {
-        if (window.__tiktokDocPipClose) window.__tiktokDocPipClose();
-        if (window.__tiktokPauseAll) window.__tiktokPauseAll();
-      },
-    });
-  } catch (e) {
-    console.warn("[afterlife] could not close PiP without debugger", e);
-  }
-}
-
-async function reattach(tabId, attempt = 1) {
-  try {
-    await chrome.tabs.get(tabId);
-  } catch (_) {
-    return stop(); // the tab really is gone
-  }
-  if (!(await getSettings()).enabled) return;
-  try {
-    closeWs(); // reconnecting gets a fresh snapshot, which re-applies play/pause
-    await resume();
-    console.info("[afterlife] reattached to tab", tabId, "attempt", attempt);
-  } catch (e) {
-    console.warn("[afterlife] reattach failed", e);
-    if (attempt < 5) setTimeout(() => reattach(tabId, attempt + 1), 1000 * attempt);
-    else {
-      await stop();
-      setError(e.message || String(e));
-    }
-  }
-  publishStatus();
-}
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (tabId === rt.tabId) {

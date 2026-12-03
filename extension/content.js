@@ -188,6 +188,7 @@
     if (cfg && Number(cfg.maxVideoSeconds) > 0) state.maxVideoSeconds = Number(cfg.maxVideoSeconds);
     if (cfg && Number(cfg.photoMaxSeconds) > 0) state.photoMaxSeconds = Number(cfg.photoMaxSeconds);
     if (cfg && (cfg.lang === "en" || cfg.lang === "uk")) state.lang = cfg.lang;
+    if (cfg && cfg.manualPaused === false) state.manualPaused = false;
     return true;
   };
 

@@ -40,7 +40,7 @@
     <li>Set the game to <b>Borderless / Fullscreen Windowed</b> so the floating window can stay on top.</li>
     <li>Log in to TikTok in Chrome, then click <b>Start</b> in the popup.</li>
   </ol>
-  <p class="note">After Start, Chrome shows a bar saying the extension <b>"started debugging this browser"</b>. That's expected: it's how the extension scrolls TikTok and opens the floating window. <b>Leave that bar open.</b> Closing it, with ✕ or "Cancel", stops the extension. Chrome is minimized while you play, so the bar doesn't get in the way. To hide it completely, start Chrome with <code>--silent-debugger-extension-api</code> (add it to the end of the Chrome shortcut's Target field).</p>
+  <p class="note">Each time the floating window opens, Chrome briefly flashes a <b>"started debugging this browser"</b> bar on its (minimized) main window. That's how the extension is allowed to open the window; it goes away by itself. To never see it, start Chrome with <code>--silent-debugger-extension-api</code> (append it to the Chrome shortcut's Target field).</p>
 </main>
 </body>
 </html>
