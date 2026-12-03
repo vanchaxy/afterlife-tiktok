@@ -56,8 +56,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let chain = Promise.resolve();
 // Serialises everything that touches the tab so a state change never interleaves
 // with a half-finished scroll or PiP open.
+// Each job gets at most 15s: one hung job must never block respawn handling.
 function enqueue(fn) {
-  const p = chain.then(fn).catch((e) => console.warn("[afterlife]", e));
+  const p = chain.then(() => withTimeout(fn(), 15000, "queued job")).catch((e) => console.warn("[afterlife]", e));
   chain = p;
   return p;
 }
@@ -111,8 +112,22 @@ async function cdp(method, params = {}) {
   return chrome.debugger.sendCommand({ tabId: rt.tabId }, method, params);
 }
 
-async function evaluate(expression, { userGesture = false, awaitPromise = false } = {}) {
-  const res = await cdp("Runtime.evaluate", { expression, userGesture, awaitPromise, returnByValue: true });
+function withTimeout(promise, ms, what) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function evaluate(expression, { userGesture = false, awaitPromise = false, timeoutMs = 5000 } = {}) {
+  const res = await withTimeout(
+    cdp("Runtime.evaluate", { expression, userGesture, awaitPromise, returnByValue: true }),
+    timeoutMs,
+    "Runtime.evaluate",
+  );
   if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || "evaluate failed");
   return res.result ? res.result.value : undefined;
 }
@@ -228,6 +243,7 @@ async function tryOpenPip() {
     const v = await evaluate("window.__tiktokDocPipOpen ? window.__tiktokDocPipOpen() : 'not-ready'", {
       userGesture: true,
       awaitPromise: true,
+      timeoutMs: 8000,
     });
     if (v === "ok" || v === "already-open") return "ok";
     if (v === "not-ready") return "not-ready";

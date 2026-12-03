@@ -225,12 +225,12 @@
     });
   };
 
-  window.__tiktokPlayActive = async () => {
+  // Fire-and-forget: in a minimized window play() can stay pending indefinitely, and
+  // awaiting it used to block the background's whole action queue.
+  window.__tiktokPlayActive = () => {
     const media = window.__tiktokFindActiveMedia();
     if (media && media.audio && media.audio.paused && !state.manualPaused) {
-      try {
-        await media.audio.play();
-      } catch (_) {}
+      media.audio.play().catch(() => {});
     }
     return true;
   };
