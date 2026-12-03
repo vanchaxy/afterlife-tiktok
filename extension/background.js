@@ -1,0 +1,609 @@
+// Service worker: WebSocket client for the server, chrome.debugger driver for the
+// TikTok tab, window minimize/restore, and .cfg downloads.
+
+const DEFAULTS = {
+  serverUrl: "https://tiktok.vnchx.com",
+  token: "",
+  enabled: false,
+  activeTabId: null,
+  windowId: null,
+  // Playback
+  scrollOnDeath: false,
+  maxVideoSeconds: 30,
+  photoMaxSeconds: 15,
+  minimizeMainWindow: true,
+  // Sent to the server, which decides play/pause
+  scrollWhenGameClosed: true,
+  scrollInMainMenu: true,
+  dotaScrollDuringDraft: false,
+};
+
+const TIKTOK_URLS = ["https://www.tiktok.com/*", "https://tiktok.com/*"];
+const TIKTOK_HOME = "https://www.tiktok.com/foryou";
+const POLL_MS = 500;
+const KEEPALIVE_ALARM = "keepalive";
+const CFG_PATHS = {
+  cs2: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Counter-Strike Global Offensive\\game\\csgo\\cfg\\",
+  dota2: "C:\\Program Files (x86)\\Steam\\steamapps\\common\\dota 2 beta\\game\\dota\\cfg\\gamestate_integration\\",
+};
+
+// ---------------------------------------------------------------- runtime state
+// Lost whenever Chrome stops the service worker; resume() rebuilds it from storage.
+const rt = {
+  ws: null,
+  connected: false,
+  reconnectDelay: 1000,
+  reconnectTimer: null,
+  tabId: null,
+  shouldPlay: null,
+  needPip: false,
+  game: null,
+  reason: "",
+  error: "",
+  lastPostKey: "",
+  lastMediaTime: 0,
+  lastTick: Date.now(),
+  pollTimer: null,
+  tickBusy: false,
+  lastPipAttempt: 0,
+  starting: null,
+};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let chain = Promise.resolve();
+// Serialises everything that touches the tab so a state change never interleaves
+// with a half-finished scroll or PiP open.
+function enqueue(fn) {
+  const p = chain.then(fn).catch((e) => console.warn("[afterlife]", e));
+  chain = p;
+  return p;
+}
+
+// ---------------------------------------------------------------- settings
+async function getSettings() {
+  const s = { ...DEFAULTS, ...(await chrome.storage.local.get(Object.keys(DEFAULTS))) };
+  if (!s.token) {
+    s.token = newToken();
+    await chrome.storage.local.set({ token: s.token });
+  }
+  return s;
+}
+
+function newToken() {
+  return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+}
+
+function baseUrl(serverUrl) {
+  return String(serverUrl || DEFAULTS.serverUrl).trim().replace(/\/+$/, "");
+}
+
+async function publishStatus() {
+  const s = await getSettings();
+  await chrome.storage.session.set({
+    status: {
+      enabled: s.enabled,
+      connected: rt.connected,
+      game: rt.game,
+      reason: rt.reason,
+      playing: rt.shouldPlay === true,
+      error: rt.error,
+    },
+  });
+  chrome.action.setBadgeText({ text: s.enabled ? (rt.connected ? (rt.shouldPlay ? "▶" : "on") : "…") : "" });
+  chrome.action.setBadgeBackgroundColor({ color: rt.connected ? "#10b981" : "#71717a" });
+}
+
+function setError(msg) {
+  rt.error = msg || "";
+  publishStatus();
+}
+
+// ---------------------------------------------------------------- debugger / CDP
+async function cdp(method, params = {}) {
+  if (rt.tabId == null) throw new Error("not attached");
+  return chrome.debugger.sendCommand({ tabId: rt.tabId }, method, params);
+}
+
+async function evaluate(expression, { userGesture = false, awaitPromise = false } = {}) {
+  const res = await cdp("Runtime.evaluate", { expression, userGesture, awaitPromise, returnByValue: true });
+  if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || "evaluate failed");
+  return res.result ? res.result.value : undefined;
+}
+
+async function attach(tabId) {
+  rt.tabId = tabId;
+  try {
+    // Survives a service-worker restart: if this works we are still attached.
+    await evaluate("1");
+    return;
+  } catch (_) {}
+  try {
+    await chrome.debugger.attach({ tabId }, "1.3");
+  } catch (e) {
+    rt.tabId = null;
+    throw e;
+  }
+}
+
+async function detach() {
+  const tabId = rt.tabId;
+  rt.tabId = null;
+  if (tabId != null) {
+    try {
+      await chrome.debugger.detach({ tabId });
+    } catch (_) {}
+  }
+}
+
+function waitForTabLoad(tabId, timeoutMs = 20000) {
+  return new Promise((resolve) => {
+    const done = () => {
+      chrome.tabs.onUpdated.removeListener(listener);
+      clearTimeout(timer);
+      resolve();
+    };
+    const listener = (id, info) => {
+      if (id === tabId && info.status === "complete") done();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.get(tabId).then((t) => t.status === "complete" && done(), done);
+  });
+}
+
+async function findOrOpenTikTok(s) {
+  if (s.activeTabId != null) {
+    try {
+      const tab = await chrome.tabs.get(s.activeTabId);
+      if (/^https:\/\/(www\.)?tiktok\.com\//.test(tab.url || "")) return tab;
+    } catch (_) {}
+  }
+  const tabs = await chrome.tabs.query({ url: TIKTOK_URLS });
+  const tab = tabs.find((t) => t.active) || tabs[0];
+  if (tab) return tab;
+  const created = await chrome.tabs.create({ url: TIKTOK_HOME, active: true });
+  await waitForTabLoad(created.id);
+  return chrome.tabs.get(created.id);
+}
+
+// Tabs opened before the extension was installed have no content script: reload once.
+async function ensureContentScript() {
+  for (let i = 0; i < 2; i++) {
+    for (let j = 0; j < 10; j++) {
+      try {
+        if ((await evaluate("typeof window.__tiktokDocPipOpen")) === "function") return;
+      } catch (_) {}
+      await sleep(500);
+    }
+    if (i === 0) {
+      await chrome.tabs.reload(rt.tabId);
+      await waitForTabLoad(rt.tabId);
+    }
+  }
+  throw new Error("TikTok page did not load the extension script");
+}
+
+// ---------------------------------------------------------------- window helpers
+async function windowId() {
+  if (rt.tabId == null) return null;
+  try {
+    return (await chrome.tabs.get(rt.tabId)).windowId;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function setMinimized(minimized) {
+  const id = await windowId();
+  if (id == null) return;
+  try {
+    const win = await chrome.windows.get(id);
+    if ((win.state === "minimized") === minimized) return;
+    await chrome.windows.update(id, { state: minimized ? "minimized" : "normal" });
+  } catch (e) {
+    console.warn("[afterlife] window state", e);
+  }
+}
+
+async function isMinimized() {
+  const id = await windowId();
+  if (id == null) return false;
+  try {
+    return (await chrome.windows.get(id)).state === "minimized";
+  } catch (_) {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------- TikTok actions
+async function tryOpenPip() {
+  try {
+    const v = await evaluate("window.__tiktokDocPipOpen ? window.__tiktokDocPipOpen() : 'not-ready'", {
+      userGesture: true,
+      awaitPromise: true,
+    });
+    if (v === "ok" || v === "already-open") return "ok";
+    if (v === "not-ready") return "not-ready";
+    if (v === "unsupported") setError("This Chrome has no Document Picture-in-Picture (needs Chrome 116+).");
+    else console.warn("[afterlife] PiP open:", v);
+  } catch (e) {
+    console.warn("[afterlife] PiP open", e);
+  }
+  return "failed";
+}
+
+async function openDocPip() {
+  rt.lastPipAttempt = Date.now();
+  let status = await tryOpenPip();
+  if (status === "failed" && (await isMinimized())) {
+    await setMinimized(false);
+    await sleep(150);
+    status = await tryOpenPip();
+  }
+  if (status !== "ok") return false;
+  rt.needPip = false;
+  if ((await getSettings()).minimizeMainWindow) await setMinimized(true);
+  return true;
+}
+
+async function closeDocPip() {
+  try {
+    await evaluate("window.__tiktokDocPipClose && window.__tiktokDocPipClose()");
+  } catch (_) {}
+}
+
+async function pauseAll() {
+  try {
+    await evaluate("window.__tiktokPauseAll && window.__tiktokPauseAll()");
+  } catch (_) {}
+}
+
+async function playActive() {
+  try {
+    await evaluate("window.__tiktokPlayActive ? window.__tiktokPlayActive() : null", {
+      userGesture: true,
+      awaitPromise: true,
+    });
+  } catch (_) {}
+}
+
+async function scrollNext() {
+  try {
+    if (await evaluate("window.__tiktokIsTyping ? window.__tiktokIsTyping() : false")) return;
+    const key = { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40 };
+    await cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
+    await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+    rt.lastMediaTime = 0;
+    await evaluate("window.__tiktokResetPost && window.__tiktokResetPost()");
+    // TikTok needs a moment to swap the active post before play() targets it.
+    setTimeout(() => enqueue(() => rt.shouldPlay && playActive()), 700);
+  } catch (e) {
+    console.warn("[afterlife] scroll", e);
+  }
+}
+
+// ---------------------------------------------------------------- play / pause state
+async function applyState(msg) {
+  rt.game = msg.game || null;
+  rt.reason = msg.reason || "";
+  const play = !!msg.play;
+  if (play === rt.shouldPlay) return publishStatus();
+  rt.shouldPlay = play;
+  publishStatus();
+  if (rt.tabId == null) return;
+
+  if (play) {
+    const s = await getSettings();
+    rt.lastTick = Date.now();
+    try {
+      await evaluate("window.__tiktokPipState && (window.__tiktokPipState.manualPaused = false)");
+    } catch (_) {}
+    if (msg.is_death && s.scrollOnDeath) await scrollNext();
+    await playActive();
+    rt.needPip = true;
+    await openDocPip();
+    startPolling();
+  } else {
+    rt.needPip = false;
+    stopPolling();
+    await closeDocPip();
+    await pauseAll();
+    if ((await getSettings()).minimizeMainWindow) await setMinimized(true);
+  }
+}
+
+function startPolling() {
+  if (rt.pollTimer) return;
+  rt.lastTick = Date.now();
+  rt.pollTimer = setInterval(() => {
+    if (rt.tickBusy) return;
+    rt.tickBusy = true;
+    enqueue(tick).finally(() => {
+      rt.tickBusy = false;
+    });
+  }, POLL_MS);
+}
+
+function stopPolling() {
+  clearInterval(rt.pollTimer);
+  rt.pollTimer = null;
+}
+
+async function tick() {
+  const now = Date.now();
+  const dt = Math.max(0, Math.min(2, (now - rt.lastTick) / 1000));
+  rt.lastTick = now;
+  if (!rt.shouldPlay || rt.tabId == null) return;
+
+  const s = await getSettings();
+  if (rt.needPip && now - rt.lastPipAttempt > 1000) await openDocPip();
+
+  const cfg = JSON.stringify({ maxVideoSeconds: s.maxVideoSeconds, photoMaxSeconds: s.photoMaxSeconds });
+  let info;
+  try {
+    info = await evaluate(
+      `(window.__tiktokConfigure && window.__tiktokConfigure(${cfg}), window.__tiktokTick ? window.__tiktokTick(${dt}) : null)`,
+    );
+  } catch (_) {
+    return;
+  }
+  if (!info) return;
+
+  // The user closed the PiP themselves: leave TikTok alone until the next death.
+  if (!info.pipOpen && !rt.needPip) return;
+
+  if (info.key !== rt.lastPostKey) {
+    rt.lastPostKey = info.key;
+    rt.lastMediaTime = info.currentTime;
+    return;
+  }
+  if (info.skipRequested) return scrollNext();
+  if (info.manualPaused) return;
+
+  const photoDone = info.type === "photo" && !info.keep && info.watchedSeconds >= s.photoMaxSeconds;
+  const longVideoDone =
+    info.type === "video" &&
+    info.duration > s.maxVideoSeconds &&
+    !info.keep &&
+    info.watchedSeconds >= s.maxVideoSeconds;
+  const looped = info.type === "video" && rt.lastMediaTime > 1.5 && info.currentTime < rt.lastMediaTime - 1.0;
+
+  if (photoDone || longVideoDone || looped) return scrollNext();
+  rt.lastMediaTime = info.currentTime;
+}
+
+// ---------------------------------------------------------------- WebSocket
+async function connectWs() {
+  const s = await getSettings();
+  if (!s.enabled || rt.ws) return;
+  clearTimeout(rt.reconnectTimer);
+  rt.reconnectTimer = null;
+
+  const url = `${baseUrl(s.serverUrl).replace(/^http/i, "ws")}/ws?token=${encodeURIComponent(s.token)}`;
+  let ws;
+  try {
+    ws = new WebSocket(url);
+  } catch (e) {
+    setError(`Bad server URL: ${e.message}`);
+    return;
+  }
+  rt.ws = ws;
+
+  ws.onopen = () => {
+    rt.connected = true;
+    rt.reconnectDelay = 1000;
+    rt.error = "";
+    sendConfig(s);
+    publishStatus();
+  };
+  ws.onmessage = (ev) => {
+    let msg;
+    try {
+      msg = JSON.parse(ev.data);
+    } catch (_) {
+      return;
+    }
+    if (msg.type === "state") enqueue(() => applyState(msg));
+  };
+  ws.onclose = () => {
+    if (rt.ws !== ws) return;
+    rt.ws = null;
+    rt.connected = false;
+    publishStatus();
+    scheduleReconnect();
+  };
+  ws.onerror = () => {};
+}
+
+function sendConfig(s) {
+  if (!rt.ws || rt.ws.readyState !== WebSocket.OPEN) return;
+  rt.ws.send(
+    JSON.stringify({
+      type: "config",
+      scroll_when_game_closed: !!s.scrollWhenGameClosed,
+      scroll_in_main_menu: !!s.scrollInMainMenu,
+      dota_scroll_during_draft: !!s.dotaScrollDuringDraft,
+    }),
+  );
+}
+
+async function scheduleReconnect() {
+  if (!(await getSettings()).enabled || rt.reconnectTimer) return;
+  const delay = rt.reconnectDelay;
+  rt.reconnectDelay = Math.min(30000, rt.reconnectDelay * 2);
+  rt.reconnectTimer = setTimeout(() => {
+    rt.reconnectTimer = null;
+    connectWs();
+  }, delay);
+}
+
+function closeWs() {
+  clearTimeout(rt.reconnectTimer);
+  rt.reconnectTimer = null;
+  const ws = rt.ws;
+  rt.ws = null;
+  rt.connected = false;
+  if (ws) ws.close();
+}
+
+// ---------------------------------------------------------------- start / stop
+async function start() {
+  await chrome.storage.local.set({ enabled: true });
+  rt.error = "";
+  try {
+    await resume();
+    return { ok: true };
+  } catch (e) {
+    await stop();
+    setError(e.message || String(e));
+    return { ok: false, error: rt.error };
+  }
+}
+
+// Idempotent: (re)builds tab attachment + socket from storage. Runs on Start, on
+// service-worker wake-up and on every keepalive alarm.
+function resume() {
+  if (!rt.starting) {
+    rt.starting = (async () => {
+      const s = await getSettings();
+      if (!s.enabled) return;
+      if (rt.tabId == null) {
+        const tab = await findOrOpenTikTok(s);
+        await attach(tab.id);
+        await chrome.storage.local.set({ activeTabId: tab.id, windowId: tab.windowId });
+        await ensureContentScript();
+        rt.shouldPlay = null; // force the server snapshot to be applied
+      }
+      chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+      await connectWs();
+      publishStatus();
+    })().finally(() => {
+      rt.starting = null;
+    });
+  }
+  return rt.starting;
+}
+
+async function stop() {
+  await chrome.storage.local.set({ enabled: false });
+  chrome.alarms.clear(KEEPALIVE_ALARM);
+  closeWs();
+  stopPolling();
+  rt.needPip = false;
+  rt.shouldPlay = null;
+  rt.game = null;
+  rt.reason = "";
+  if (rt.tabId != null) {
+    await closeDocPip();
+    await pauseAll();
+    await setMinimized(false);
+  }
+  await detach();
+  publishStatus();
+}
+
+// ---------------------------------------------------------------- .cfg files
+function cfgText(game, s) {
+  const uri = `${baseUrl(s.serverUrl)}/gsi?token=${s.token}`;
+  const data =
+    game === "cs2"
+      ? ['"provider" "1"', '"map" "1"', '"round" "1"', '"player_id" "1"', '"player_state" "1"']
+      : ['"provider" "1"', '"map" "1"', '"player" "1"', '"hero" "1"'];
+  const title = game === "cs2" ? "TikTok Integration" : "Dota 2 TikTok Integration";
+  return [
+    `"${title}"`,
+    "{",
+    `    "uri" "${uri}"`,
+    '    "timeout" "5.0"',
+    '    "buffer" "0.1"',
+    '    "throttle" "0.1"',
+    '    "heartbeat" "5.0"',
+    '    "auth"',
+    "    {",
+    `        "token" "${s.token}"`,
+    "    }",
+    '    "data"',
+    "    {",
+    ...data.map((d) => `        ${d}`),
+    "    }",
+    "}",
+    "",
+  ].join("\r\n");
+}
+
+async function downloadCfg(game) {
+  const s = await getSettings();
+  const filename = game === "cs2" ? "gamestate_integration_tiktok_cs2.cfg" : "gamestate_integration_tiktok_dota2.cfg";
+  // data: URL, because URL.createObjectURL does not exist in MV3 service workers.
+  const url = `data:text/plain;charset=utf-8,${encodeURIComponent(cfgText(game, s))}`;
+  await chrome.downloads.download({ url, filename, conflictAction: "overwrite", saveAs: false });
+  return { ok: true, path: CFG_PATHS[game] };
+}
+
+// ---------------------------------------------------------------- events
+chrome.runtime.onInstalled.addListener(async () => {
+  await getSettings();
+  publishStatus();
+});
+
+chrome.runtime.onStartup.addListener(() => resume().catch((e) => setError(e.message)));
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === KEEPALIVE_ALARM) resume().catch((e) => setError(e.message));
+});
+
+chrome.debugger.onDetach.addListener((source, reason) => {
+  if (source.tabId == null || source.tabId !== rt.tabId) return;
+  rt.tabId = null;
+  // "canceled_by_user" (infobar Cancel) or "target_closed" (tab gone): turn off.
+  stop().then(() => setError(reason === "canceled_by_user" ? "Stopped: debugging was cancelled." : ""));
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (tabId === rt.tabId) {
+    rt.tabId = null;
+    stop();
+  }
+});
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  const handle = async () => {
+    switch (msg && msg.cmd) {
+      case "start":
+        return start();
+      case "stop":
+        await stop();
+        return { ok: true };
+      case "downloadCfg":
+        return downloadCfg(msg.game);
+      case "saveSettings": {
+        const patch = {};
+        for (const k of Object.keys(DEFAULTS)) {
+          if (k in msg.settings && !["enabled", "activeTabId", "windowId"].includes(k)) patch[k] = msg.settings[k];
+        }
+        const before = await getSettings();
+        await chrome.storage.local.set(patch);
+        const after = await getSettings();
+        if (before.enabled && (before.serverUrl !== after.serverUrl || before.token !== after.token)) {
+          closeWs();
+          rt.shouldPlay = null;
+          await connectWs();
+        } else {
+          sendConfig(after);
+        }
+        return { ok: true };
+      }
+      case "status":
+        await publishStatus();
+        return { ok: true };
+      default:
+        return { ok: false, error: "unknown command" };
+    }
+  };
+  handle().then(sendResponse, (e) => sendResponse({ ok: false, error: e.message || String(e) }));
+  return true;
+});
+
+// Service worker woke up (alarm, message, startup): rebuild if we were running.
+resume().catch((e) => setError(e.message));

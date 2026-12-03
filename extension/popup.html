@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Afterlife TikTok</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { width: 340px; margin: 0; padding: 14px; font: 13px/1.4 system-ui, "Segoe UI", sans-serif; background: #0f0f13; color: #e4e4e7; }
+  h1 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+  h1 span { color: #fe2c55; }
+  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: #71717a; margin: 14px 0 6px; }
+  .status { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; background: #18181d; border-radius: 8px; padding: 9px 11px; }
+  .status dt { color: #a1a1aa; }
+  .status dd { margin: 0; font-weight: 600; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #71717a; margin-right: 5px; }
+  .dot.on { background: #10b981; }
+  .error { color: #f87171; margin-top: 6px; font-size: 12px; }
+  button { font: inherit; border: 0; border-radius: 6px; padding: 7px 10px; cursor: pointer; background: #27272a; color: #fff; }
+  button:hover { filter: brightness(1.15); }
+  #toggle { width: 100%; margin-top: 10px; padding: 9px; font-weight: 700; background: #fe2c55; }
+  #toggle.stop { background: #3f3f46; }
+  label.field { display: block; margin-bottom: 7px; color: #a1a1aa; font-size: 12px; }
+  input[type=text], input[type=number] { width: 100%; margin-top: 3px; padding: 6px 8px; border-radius: 6px; border: 1px solid #27272a; background: #18181d; color: #fff; font: inherit; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row input { flex: 1; }
+  .game { background: #18181d; border-radius: 8px; padding: 9px 11px; margin-bottom: 6px; }
+  .game .row { justify-content: space-between; }
+  .game b { font-size: 13px; }
+  .path { font: 11px ui-monospace, Consolas, monospace; color: #a1a1aa; word-break: break-all; margin-top: 5px; }
+  .check { display: flex; gap: 7px; align-items: center; margin: 5px 0; }
+  .nums { display: flex; gap: 8px; }
+  .nums label { flex: 1; }
+  ul.tips { margin: 6px 0 0; padding-left: 18px; color: #a1a1aa; font-size: 12px; }
+  details summary { cursor: pointer; color: #a1a1aa; margin-top: 12px; }
+  .saved { color: #10b981; font-size: 12px; margin-left: 6px; }
+</style>
+</head>
+<body>
+  <h1>Afterlife <span>TikTok</span></h1>
+
+  <dl class="status">
+    <dt>Server</dt><dd><span id="dot" class="dot"></span><span id="conn">Disconnected</span></dd>
+    <dt>Game</dt><dd id="game">Idle</dd>
+    <dt>State</dt><dd id="state">Paused</dd>
+  </dl>
+  <div id="error" class="error"></div>
+  <button id="toggle">Start</button>
+
+  <h2>Game setup</h2>
+  <div class="game">
+    <div class="row"><b>Counter-Strike 2</b>
+      <span><button data-dl="cs2">Download .cfg</button> <button data-copy="cs2">Copy path</button></span></div>
+    <div class="path" id="path-cs2"></div>
+  </div>
+  <div class="game">
+    <div class="row"><b>Dota 2</b>
+      <span><button data-dl="dota2">Download .cfg</button> <button data-copy="dota2">Copy path</button></span></div>
+    <div class="path" id="path-dota2"></div>
+  </div>
+  <ul class="tips">
+    <li>Move the downloaded file from <b>Downloads</b> into the folder above.</li>
+    <li>Dota 2 needs <code>-gamestateintegration</code> in Steam launch options (CS2 doesn't).</li>
+    <li>Use <b>Borderless Window / Fullscreen Windowed</b> so the PiP stays on top.</li>
+  </ul>
+
+  <details>
+    <summary>Settings</summary>
+    <label class="field">Server URL <input type="text" id="serverUrl" spellcheck="false"></label>
+    <label class="field">Token
+      <span class="row"><input type="text" id="token" spellcheck="false"><button id="regen" title="New token">↻</button></span>
+    </label>
+    <div class="nums">
+      <label class="field">Skip long videos after (s) <input type="number" id="maxVideoSeconds" min="5" max="600"></label>
+      <label class="field">Skip photos after (s) <input type="number" id="photoMaxSeconds" min="3" max="600"></label>
+    </div>
+    <label class="check"><input type="checkbox" id="minimizeMainWindow"> Minimize Chrome while PiP is open</label>
+    <label class="check"><input type="checkbox" id="scrollOnDeath"> Jump to a fresh video on death</label>
+    <label class="check"><input type="checkbox" id="scrollWhenGameClosed"> Play when no game is running</label>
+    <label class="check"><input type="checkbox" id="scrollInMainMenu"> Play in menus / post-game</label>
+    <label class="check"><input type="checkbox" id="dotaScrollDuringDraft"> Play during Dota draft</label>
+    <button id="save">Save</button><span id="saved" class="saved"></span>
+    <div class="path">Changing the server URL or token means re-downloading the .cfg files.</div>
+  </details>
+
+  <script src="popup.js"></script>
+</body>
+</html>
