@@ -45,7 +45,9 @@
     visual: video,
     audio: video,
     key: (fallbackKey || "") + "|" + (video.currentSrc || video.src || "video"),
-    duration: Number.isFinite(video.duration) ? video.duration : 0,
+    // LIVE posts report an infinite duration: treat them as "long" so they get the
+    // countdown + Keep instead of playing forever.
+    duration: Number.isFinite(video.duration) ? video.duration : video.readyState >= 1 ? Infinity : 0,
     currentTime: video.currentTime || 0,
     paused: video.paused,
   });
@@ -93,13 +95,14 @@
   // Runs from the PiP window's own animation frames: the PiP is visible, so they keep
   // firing while the main window is minimized, and Next / auto-skip work even if the
   // service worker is asleep or the debugger was detached.
-  const auto = { lastNow: 0, lastTime: 0, cooldownUntil: 0, playAt: 0, needsFallback: false, lastResult: "" };
+  const auto = { lastNow: 0, lastTime: 0, stalledFor: 0, cooldownUntil: 0, playAt: 0, needsFallback: false, lastResult: "" };
 
   function advance(now) {
     const result = window.__tiktokClickNext();
     window.__tiktokResetPost();
     auto.lastResult = result;
     auto.lastTime = 0;
+    auto.stalledFor = 0;
     auto.cooldownUntil = now + 1500;
     auto.playAt = now + 700;
     // Button missing/disabled: the background retries with a trusted ArrowDown.
@@ -144,13 +147,17 @@
       media.duration > state.maxVideoSeconds &&
       !state.keep &&
       state.watchedSeconds >= state.maxVideoSeconds;
+    // A "playing" video whose time hasn't moved for 10s is stuck (buffering, broken).
+    auto.stalledFor =
+      media.type === "video" && !media.paused && media.currentTime === auto.lastTime ? auto.stalledFor + dt : 0;
+    const stalled = auto.stalledFor >= 10;
     const looped =
       media.type === "video" &&
       media.duration <= state.maxVideoSeconds &&
       auto.lastTime > 1.5 &&
       media.currentTime < auto.lastTime - 1.0;
     auto.lastTime = media.currentTime;
-    if (photoDone || longVideoDone || looped) advance(now);
+    if (photoDone || longVideoDone || looped || stalled) advance(now);
   }
 
   // Polled every ~500ms by the background: a snapshot + heartbeat. It only acts when
@@ -427,14 +434,14 @@
       const isPhoto = state.type === "photo";
       const limit = isPhoto ? state.photoMaxSeconds : state.maxVideoSeconds;
       const needsTimer = isPhoto || state.duration > state.maxVideoSeconds;
-      const playedPct = media && state.duration > 0 ? (media.currentTime / state.duration) * 100 : 0;
+      const playedPct = media && state.duration > 0 && Number.isFinite(state.duration) ? (media.currentTime / state.duration) * 100 : 0;
 
       timerBadge.style.display = needsTimer ? "block" : "none";
       keepBtn.style.display = needsTimer ? "block" : "none";
       if (!needsTimer) {
         setProgress(playedPct, "#fe2c55");
       } else if (state.keep) {
-        timerBadge.textContent = isPhoto ? t("photoKept") : t("full", Math.ceil(state.duration));
+        timerBadge.textContent = isPhoto ? t("photoKept") : (Number.isFinite(state.duration) ? t("full", Math.ceil(state.duration)) : t("liveKept"));
         keepBtn.textContent = t("kept");
         keepBtn.style.background = green;
         setProgress(isPhoto ? 100 : playedPct, "#10b981");
