@@ -154,3 +154,12 @@ async def test_landing_language(client, headers, query, lang):
     assert resp.status == 200
     assert resp.headers["Content-Language"] == lang
     assert f'<html lang="{lang}">' in await resp.text()
+
+
+@pytest.mark.parametrize(
+    "path", ["/favicon.ico", "/static/favicon-32.png", "/static/apple-touch-icon.png", "/static/logo.png"]
+)
+async def test_icons(client, path):
+    resp = await client.get(path)
+    assert resp.status == 200
+    assert len(await resp.read()) > 100

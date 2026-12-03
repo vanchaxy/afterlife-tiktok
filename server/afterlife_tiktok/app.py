@@ -208,6 +208,10 @@ async def handle_extension(_: web.Request) -> web.StreamResponse:
     )
 
 
+async def handle_favicon(_: web.Request) -> web.FileResponse:
+    return web.FileResponse(STATIC_DIR / "favicon.ico", headers={"Cache-Control": "public, max-age=86400"})
+
+
 async def handle_health(_: web.Request) -> web.Response:
     return web.Response(text="ok")
 
@@ -261,6 +265,8 @@ def create_app() -> web.Application:
     app.router.add_get("/", handle_index)
     app.router.add_get("/healthz", handle_health)
     app.router.add_get("/extension.zip", handle_extension)
+    app.router.add_get("/favicon.ico", handle_favicon)
+    app.router.add_static("/static", STATIC_DIR)
     app.router.add_post("/gsi", handle_gsi)
     app.router.add_get("/ws", handle_ws)
     app.cleanup_ctx.append(_background)
