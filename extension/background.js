@@ -536,6 +536,9 @@ async function stop() {
     await closeDocPip();
     await pauseAll();
     await setMinimized(false);
+  } else {
+    const { activeTabId } = await getSettings();
+    if (activeTabId != null) await closePageWithoutDebugger(activeTabId);
   }
   await detach();
   publishStatus();
@@ -600,8 +603,12 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   stopPolling();
   console.warn("[afterlife] debugger detached:", reason);
   if (reason === "canceled_by_user") {
-    // The user clicked Cancel on Chrome's debugging bar: respect it.
-    stop().then(async () => setError(await tr("errCancelled")));
+    // Chrome's debugging bar was closed (its ✕ and Cancel both report this): respect
+    // it, but close the PiP / pause TikTok first so nothing stays over the game. That
+    // can't go through the debugger any more, so use chrome.scripting.
+    closePageWithoutDebugger(tabId)
+      .then(() => stop())
+      .then(async () => setError(await tr("errCancelled")));
     return;
   }
   // Chrome sometimes drops the session by itself ("target_closed") while the tab is
@@ -609,6 +616,21 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   rt.note = `${new Date().toLocaleTimeString()} ${reason}`;
   reattach(tabId);
 });
+
+async function closePageWithoutDebugger(tabId) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: () => {
+        if (window.__tiktokDocPipClose) window.__tiktokDocPipClose();
+        if (window.__tiktokPauseAll) window.__tiktokPauseAll();
+      },
+    });
+  } catch (e) {
+    console.warn("[afterlife] could not close PiP without debugger", e);
+  }
+}
 
 async function reattach(tabId, attempt = 1) {
   try {
