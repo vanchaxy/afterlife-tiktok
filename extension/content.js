@@ -44,7 +44,7 @@
     type: "video",
     visual: video,
     audio: video,
-    key: video.currentSrc || video.src || fallbackKey || "video",
+    key: (fallbackKey || "") + "|" + (video.currentSrc || video.src || "video"),
     duration: Number.isFinite(video.duration) ? video.duration : 0,
     currentTime: video.currentTime || 0,
     paused: video.paused,
@@ -56,7 +56,7 @@
 
     if (section) {
       const video = section.querySelector("video");
-      if (video) return videoMedia(video, section.id);
+      if (video) return videoMedia(video, section.id || "section");
 
       const activeImg =
         section.querySelector(".swiper-slide-active img") ||
@@ -89,23 +89,76 @@
     return video ? videoMedia(video) : null;
   };
 
-  // Called every ~500ms by the background while playing. Advances the watch timer
-  // and returns a plain snapshot the background uses to decide when to scroll.
-  window.__tiktokTick = (dt) => {
-    const media = window.__tiktokFindActiveMedia();
-    if (!media) return null;
+  // ---- autopilot
+  // Runs from the PiP window's own animation frames: the PiP is visible, so they keep
+  // firing while the main window is minimized, and Next / auto-skip work even if the
+  // service worker is asleep or the debugger was detached.
+  const auto = { lastNow: 0, lastTime: 0, cooldownUntil: 0, playAt: 0, needsFallback: false, lastResult: "" };
+
+  function advance(now) {
+    const result = window.__tiktokClickNext();
+    window.__tiktokResetPost();
+    auto.lastResult = result;
+    auto.lastTime = 0;
+    auto.cooldownUntil = now + 1500;
+    auto.playAt = now + 700;
+    // Button missing/disabled: the background retries with a trusted ArrowDown.
+    if (result !== "clicked") auto.needsFallback = true;
+    return result;
+  }
+  window.__tiktokAdvance = () => advance(performance.now());
+
+  function autopilot(now, media) {
+    const dt = auto.lastNow ? Math.min(2, (now - auto.lastNow) / 1000) : 0;
+    auto.lastNow = now;
+    if (!media) return;
 
     if (state.key !== media.key) {
       state.key = media.key;
-      state.watchedSeconds = 0;
-      state.keep = false;
-      state.manualPaused = false;
-      state.skipRequested = false;
+      window.__tiktokResetPost();
+      auto.lastTime = media.currentTime;
     } else if (!state.manualPaused && (media.type === "photo" || !media.paused)) {
       state.watchedSeconds += dt;
     }
     state.type = media.type;
     state.duration = media.duration;
+
+    // TikTok usually autoplays the next post; nudge it if it didn't.
+    if (auto.playAt && now >= auto.playAt) {
+      auto.playAt = 0;
+      if (media.audio && media.audio.paused && !state.manualPaused) media.audio.play().catch(() => {});
+    }
+    if (now < auto.cooldownUntil) {
+      auto.lastTime = media.currentTime;
+      return;
+    }
+    if (state.skipRequested) {
+      advance(now);
+      return;
+    }
+    if (state.manualPaused) return;
+
+    const photoDone = media.type === "photo" && !state.keep && state.watchedSeconds >= state.photoMaxSeconds;
+    const longVideoDone =
+      media.type === "video" &&
+      media.duration > state.maxVideoSeconds &&
+      !state.keep &&
+      state.watchedSeconds >= state.maxVideoSeconds;
+    const looped =
+      media.type === "video" &&
+      media.duration <= state.maxVideoSeconds &&
+      auto.lastTime > 1.5 &&
+      media.currentTime < auto.lastTime - 1.0;
+    auto.lastTime = media.currentTime;
+    if (photoDone || longVideoDone || looped) advance(now);
+  }
+
+  // Polled every ~500ms by the background: a snapshot + heartbeat. It only acts when
+  // the in-page click failed (needsFallback).
+  window.__tiktokTick = () => {
+    state.lastBeat = Date.now();
+    const media = window.__tiktokFindActiveMedia();
+    if (!media) return null;
 
     return {
       key: media.key,
@@ -117,6 +170,8 @@
       keep: state.keep,
       manualPaused: state.manualPaused,
       skipRequested: state.skipRequested,
+      needsFallback: auto.needsFallback,
+      lastResult: auto.lastResult,
       pipOpen: window.__tiktokPipOpen(),
       userClosedPip: state.userClosedPip,
     };
@@ -134,6 +189,7 @@
     state.keep = false;
     state.manualPaused = false;
     state.skipRequested = false;
+    auto.needsFallback = false;
   };
 
   window.__tiktokIsTyping = () => {
@@ -282,8 +338,20 @@
     const nextBtn = el("button", { ...pill, background: dark, cursor: "pointer" }, right);
     nextBtn.textContent = t("next");
     nextBtn.addEventListener("click", () => {
-      state.skipRequested = true;
+      advance(performance.now());
     });
+
+    // Shown when the extension stops polling (e.g. "Cancel" on Chrome's debugging bar):
+    // the PiP still plays and scrolls, but it will no longer close when you respawn.
+    const banner = el(
+      "div",
+      {
+        position: "fixed", left: "10px", right: "10px", bottom: "12px", padding: "7px 10px",
+        borderRadius: "8px", background: "rgba(120, 53, 15, 0.92)", color: "#fff", fontSize: "11px",
+        fontWeight: "600", lineHeight: "1.35", zIndex: "10", display: "none", pointerEvents: "none",
+      },
+      doc.body,
+    );
 
     const progTrack = el(
       "div",
@@ -317,6 +385,7 @@
       ctx.fillRect(0, 0, cw, ch);
 
       const media = window.__tiktokFindActiveMedia();
+      autopilot(performance.now(), media);
       const vis = media ? media.visual : null;
       const isVideo = media && media.type === "video";
       const mw = vis ? (isVideo ? vis.videoWidth : vis.naturalWidth) : 0;
@@ -346,6 +415,10 @@
         ctx.textAlign = "center";
         ctx.fillText(t("loading"), cw / 2, ch / 2);
       }
+
+      const stale = state.lastBeat && Date.now() - state.lastBeat > 15000;
+      banner.style.display = stale ? "block" : "none";
+      if (stale) banner.textContent = t("extStopped");
 
       pauseBtn.textContent = state.manualPaused ? t("play") : t("pause");
       nextBtn.textContent = t("next");

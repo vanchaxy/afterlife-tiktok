@@ -58,6 +58,7 @@
       photoKept: "Photo • Kept",
       full: "Full ({0}s)",
       loading: "Loading TikTok...",
+      extStopped: "Extension stopped: it won't close on respawn. Press Start in the extension popup.",
       // Server reasons
       dead: "Dead ({0}s)",
     },
@@ -116,6 +117,7 @@
       photoKept: "Фото • Залишено",
       full: "Повністю ({0}с)",
       loading: "Завантаження TikTok...",
+      extStopped: "Розширення зупинено: вікно не закриється після відродження. Натисніть «Запустити» у вікні розширення.",
       dead: "Мертвий ({0}с)",
     },
   };

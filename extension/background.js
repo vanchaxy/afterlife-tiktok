@@ -45,9 +45,6 @@ const rt = {
   game: null,
   reason: "",
   error: "",
-  lastPostKey: "",
-  lastMediaTime: 0,
-  lastTick: Date.now(),
   pollTimer: null,
   tickBusy: false,
   lastPipAttempt: 0,
@@ -314,7 +311,6 @@ async function scrollNext() {
     }
     console.info("[afterlife] scroll next:", how || "FAILED (post did not change)");
 
-    rt.lastMediaTime = 0;
     await evaluate("window.__tiktokResetPost && window.__tiktokResetPost()");
     if (rt.shouldPlay) await playActive();
   } catch (e) {
@@ -334,7 +330,6 @@ async function applyState(msg) {
 
   if (play) {
     const s = await getSettings();
-    rt.lastTick = Date.now();
     try {
       await evaluate("window.__tiktokPipState && (window.__tiktokPipState.manualPaused = false)");
     } catch (_) {}
@@ -354,7 +349,6 @@ async function applyState(msg) {
 
 function startPolling() {
   if (rt.pollTimer) return;
-  rt.lastTick = Date.now();
   rt.pollTimer = setInterval(() => {
     if (rt.tickBusy) return;
     rt.tickBusy = true;
@@ -371,8 +365,6 @@ function stopPolling() {
 
 async function tick() {
   const now = Date.now();
-  const dt = Math.max(0, Math.min(2, (now - rt.lastTick) / 1000));
-  rt.lastTick = now;
   if (!rt.shouldPlay || rt.tabId == null) return;
 
   const s = await getSettings();
@@ -386,34 +378,19 @@ async function tick() {
   let info;
   try {
     info = await evaluate(
-      `(window.__tiktokConfigure && window.__tiktokConfigure(${cfg}), window.__tiktokTick ? window.__tiktokTick(${dt}) : null)`,
+      `(window.__tiktokConfigure && window.__tiktokConfigure(${cfg}), window.__tiktokTick ? window.__tiktokTick() : null)`,
     );
   } catch (_) {
     return;
   }
   if (!info) return;
 
-  // The user closed the PiP themselves: leave TikTok alone until the next death.
-  if (!info.pipOpen && !rt.needPip) return;
-
-  if (info.key !== rt.lastPostKey) {
-    rt.lastPostKey = info.key;
-    rt.lastMediaTime = info.currentTime;
-    return;
+  // Auto-skip and Next run inside the PiP (content.js autopilot). We only step in when
+  // its click on TikTok's next button didn't happen (button missing or disabled).
+  if (info.needsFallback) {
+    console.info("[afterlife] in-page next was", info.lastResult, "- falling back");
+    return scrollNext();
   }
-  if (info.skipRequested) return scrollNext();
-  if (info.manualPaused) return;
-
-  const photoDone = info.type === "photo" && !info.keep && info.watchedSeconds >= s.photoMaxSeconds;
-  const longVideoDone =
-    info.type === "video" &&
-    info.duration > s.maxVideoSeconds &&
-    !info.keep &&
-    info.watchedSeconds >= s.maxVideoSeconds;
-  const looped = info.type === "video" && rt.lastMediaTime > 1.5 && info.currentTime < rt.lastMediaTime - 1.0;
-
-  if (photoDone || longVideoDone || looped) return scrollNext();
-  rt.lastMediaTime = info.currentTime;
 }
 
 // ---------------------------------------------------------------- WebSocket
