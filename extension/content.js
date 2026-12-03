@@ -137,6 +137,21 @@
     return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
   };
 
+  window.__tiktokActiveKey = () => {
+    const media = window.__tiktokFindActiveMedia();
+    return media ? media.key : "";
+  };
+
+  // TikTok's own "next post" arrow. Unlike a synthetic ArrowDown it doesn't depend
+  // on which window/element has keyboard focus (the PiP steals it on every click).
+  window.__tiktokClickNext = () => {
+    const btn = document.querySelector('[data-e2e="feed-navigation-next"]');
+    if (!btn) return "missing";
+    if (btn.disabled || btn.getAttribute("aria-disabled") === "true") return "disabled";
+    btn.click();
+    return "clicked";
+  };
+
   window.__tiktokPauseAll = () => {
     document.querySelectorAll("video, audio").forEach((m) => {
       if (!m.paused) m.pause();

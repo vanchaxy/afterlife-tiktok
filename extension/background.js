@@ -268,16 +268,46 @@ async function playActive() {
   } catch (_) {}
 }
 
+async function pressArrowDown() {
+  if (await evaluate("window.__tiktokIsTyping ? window.__tiktokIsTyping() : false")) return false;
+  const key = { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40 };
+  await cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
+  await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+  return true;
+}
+
+// Tries TikTok's next button, then a trusted ArrowDown, then the same again with the
+// window restored (a minimized window can stall TikTok's scroll animation). Each
+// attempt is verified by checking that the active post actually changed.
 async function scrollNext() {
+  const activeKey = () => evaluate("window.__tiktokActiveKey ? window.__tiktokActiveKey() : ''");
   try {
-    if (await evaluate("window.__tiktokIsTyping ? window.__tiktokIsTyping() : false")) return;
-    const key = { key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40 };
-    await cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
-    await cdp("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+    const before = await activeKey();
+    const moved = async () => {
+      for (let i = 0; i < 6; i++) {
+        await sleep(150);
+        if ((await activeKey()) !== before) return true;
+      }
+      return false;
+    };
+    const attempt = async () => {
+      if ((await evaluate("window.__tiktokClickNext ? window.__tiktokClickNext() : 'missing'", { userGesture: true })) === "clicked" && (await moved())) return "button";
+      if ((await pressArrowDown()) && (await moved())) return "key";
+      return "";
+    };
+
+    let how = await attempt();
+    if (!how && (await isMinimized())) {
+      await setMinimized(false);
+      await sleep(200);
+      how = (await attempt()) && "restored-window";
+      if ((await getSettings()).minimizeMainWindow) await setMinimized(true);
+    }
+    console.info("[afterlife] scroll next:", how || "FAILED (post did not change)");
+
     rt.lastMediaTime = 0;
     await evaluate("window.__tiktokResetPost && window.__tiktokResetPost()");
-    // TikTok needs a moment to swap the active post before play() targets it.
-    setTimeout(() => enqueue(() => rt.shouldPlay && playActive()), 700);
+    if (rt.shouldPlay) await playActive();
   } catch (e) {
     console.warn("[afterlife] scroll", e);
   }
@@ -536,7 +566,9 @@ async function downloadCfg(game) {
   const s = await getSettings();
   const filename = game === "cs2" ? "gamestate_integration_tiktok_cs2.cfg" : "gamestate_integration_tiktok_dota2.cfg";
   // data: URL, because URL.createObjectURL does not exist in MV3 service workers.
-  const url = `data:text/plain;charset=utf-8,${encodeURIComponent(cfgText(game, s))}`;
+  // octet-stream, not text/plain: Chrome on Windows renames text/plain downloads with
+  // an unregistered extension (.cfg) to .txt.
+  const url = `data:application/octet-stream,${encodeURIComponent(cfgText(game, s))}`;
   await chrome.downloads.download({ url, filename, conflictAction: "overwrite", saveAs: false });
   return { ok: true, path: CFG_PATHS[game] };
 }
